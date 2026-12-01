@@ -883,6 +883,55 @@ void runTests() {
       expect(map.events.whereType<MapEventStyleImageMissing>(), isEmpty);
     });
 
+    testWidgets('resolves an image once for all its tiles', (tester) async {
+      final requested = <String>[];
+      final map = await pumpMap(
+        tester,
+        options: offlineOptions(),
+        resolveStyleImage: (style, id) async {
+          requested.add(id);
+          // Long enough for the other tiles to ask meanwhile.
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          final image = await _solidImage(const Color(0xFF00FF00));
+          try {
+            await style.addImageFromUiImage(id: id, image: image);
+          } finally {
+            image.dispose();
+          }
+        },
+      );
+      // The center is the corner of four tiles, one point in each.
+      await map.style.sources.add(
+        GeoJsonSource.data(
+          id: 'src',
+          data: featureCollection([
+            for (final (lon, lat) in const [
+              (-0.1, -0.1),
+              (-0.1, 0.1),
+              (0.1, -0.1),
+              (0.1, 0.1),
+            ])
+              Feature(
+                geometry: Point(Geographic(lon: lon, lat: lat)),
+              ),
+          ]),
+        ),
+      );
+      await map.style.layers.add(
+        SymbolStyleLayer(
+          id: 'shared',
+          sourceId: 'src',
+          iconImage: const .literal('shared'),
+          iconAllowOverlap: const .literal(true),
+        ),
+      );
+      await map.waitForFeatures(
+        map.center,
+        (features) => features.any((f) => f.layerId == 'shared'),
+      );
+      expect(requested, ['shared']);
+    });
+
     testWidgets('a batch applies its changes', (tester) async {
       final map = await pumpMap(tester, options: offlineOptions(zoom: 8));
       await map.style.sources.add(

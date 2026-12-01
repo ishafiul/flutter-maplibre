@@ -137,23 +137,38 @@ class MapLibreMapStateNative extends MapLibreMapState {
     }
   }
 
+  /// The [MapLibreMap.resolveStyleImage] calls in progress, by style and
+  /// image id.
+  final _resolvingImages = <(StyleControllerNative, String), Future<void>>{};
+
   /// Runs [MapLibreMap.resolveStyleImage], then calls
   /// [MapLibreMap.onStyleImageMissing] if the style still lacks the image.
   Future<void> _onStyleImageMissing(String id) async {
     final resolve = effectiveWidget.resolveStyleImage;
     final style = this.style;
     if (resolve != null && style != null) {
+      // The runtime may ask again while the image resolves. The first event
+      // resolves it and reports it if it is still missing.
+      final key = (style, id);
+      if (_resolvingImages.containsKey(key)) return;
+      final resolving = _resolvingImages[key] =
+          Future.sync(() => resolve(style, id))
+              .catchError((Object error, StackTrace stack) {
+                FlutterError.reportError(
+                  FlutterErrorDetails(
+                    exception: error,
+                    stack: stack,
+                    library: 'maplibre_native',
+                    context: ErrorDescription(
+                      'while resolving the style image "$id"',
+                    ),
+                  ),
+                );
+              });
       try {
-        await resolve(style, id);
-      } on Object catch (error, stack) {
-        FlutterError.reportError(
-          FlutterErrorDetails(
-            exception: error,
-            stack: stack,
-            library: 'maplibre_native',
-            context: ErrorDescription('while resolving the style image "$id"'),
-          ),
-        );
+        await resolving;
+      } finally {
+        unawaited(_resolvingImages.remove(key));
       }
       if (_disposed || await style.hasImage(id)) return;
     }

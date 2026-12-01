@@ -90,6 +90,31 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
   /// replaced by [_setStyle] while another style loads.
   var _styleReady = Completer<StyleControllerWeb>();
 
+  /// The [MapLibreMap.resolveStyleImage] calls in progress, by the
+  /// [_styleReady] of their style and the image id.
+  final _resolvingImages = <(Object, String), Future<void>>{};
+
+  /// Runs [MapLibreMap.resolveStyleImage] for [id]. Tiles ask for images
+  /// before the style controller exists, and after setStyle until the new
+  /// style loads, so this waits for the controller of the loading style.
+  Future<void> _resolveStyleImage(String id) => _styleReady.future
+      .then((style) {
+        final resolve = effectiveWidget.resolveStyleImage;
+        if (resolve == null || !mounted) return null;
+        return resolve(style, id);
+      })
+      // gl-js ignores a failed resolver, so its error is reported here.
+      .catchError((Object error, StackTrace stack) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stack,
+            library: 'maplibre_web',
+            context: ErrorDescription('while resolving the style image "$id"'),
+          ),
+        );
+      });
+
   @override
   void initState() {
     platformViewRegistry.registerViewFactory(viewName, (
@@ -219,32 +244,19 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
         }.toJS,
       );
       // gl-js awaits the resolver, then fires styleimagemissing for the
-      // images that are still missing. Tiles ask for images before the style
-      // controller exists, and after setStyle until the new style loads, so
-      // the resolver waits for the controller of the loading style.
+      // images that are still missing.
       _map.setMissingStyleImageResolver(
         ((String id) {
           if (effectiveWidget.resolveStyleImage == null) return null;
-          return _styleReady.future
-              .then((style) {
-                final resolve = effectiveWidget.resolveStyleImage;
-                if (resolve == null || !mounted) return null;
-                return resolve(style, id);
-              })
-              // gl-js ignores a failed resolver, so its error is reported here.
-              .catchError((Object error, StackTrace stack) {
-                FlutterError.reportError(
-                  FlutterErrorDetails(
-                    exception: error,
-                    stack: stack,
-                    library: 'maplibre_web',
-                    context: ErrorDescription(
-                      'while resolving the style image "$id"',
-                    ),
-                  ),
-                );
-              })
-              .toJS;
+          // gl-js asks once per tile batch, so the requests of one image share
+          // a resolve, until it completes or the style changes.
+          final key = (_styleReady, id);
+          return (_resolvingImages[key] ??= _resolveStyleImage(id).whenComplete(
+            () {
+              // Not returned: whenComplete would wait for this very future.
+              _resolvingImages.remove(key);
+            },
+          )).toJS;
         }).toJS,
       );
       _map.on(

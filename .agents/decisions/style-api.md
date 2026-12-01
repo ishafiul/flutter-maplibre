@@ -89,6 +89,10 @@
   awaits the controller of the loading style. That controller comes from
   `style.load`, for the first style too: `load` waits for the tiles of the
   first viewport, which wait for the resolver, so it would never fire.
+  gl-js asks once per tile batch, and the runtime may repeat the event, so
+  each platform runs one resolve per style and image id at a time; the
+  other requests share it (web) or are dropped (native, where the first
+  event reports the image if it is still missing).
 - **Animations change paint, not data.** The animation page adds its path
   once and moves a `step` on `line-progress` in `LineStyleLayer.gradient`. A GeoJSON
   update per frame re-encodes the data in Dart, parses and indexes it on the

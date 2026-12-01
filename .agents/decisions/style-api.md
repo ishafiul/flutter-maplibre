@@ -94,7 +94,13 @@
   gl-js asks once per tile batch, and the runtime may repeat the event, so
   each platform runs one resolve per style and image id at a time; the
   other requests share it (web) or are dropped (native, where the first
-  event reports the image if it is still missing).
+  event reports the image if it is still missing). An image of a style that
+  was replaced while it resolved is not reported: native checks that the
+  style is still the map's, and web skips the report gl-js fires for it,
+  as a diffed `setStyle` keeps the gl-js style object, so the event can't
+  tell the styles apart. A style that gl-js rebuilds instead (a change it
+  can't diff) is a new style object, and the old one's report never
+  arrives, so web only skips a report while the style object is unchanged.
 - **Animations change paint, not data.** The animation page adds its path
   once and moves a `step` on `line-progress` in `LineStyleLayer.gradient`. A GeoJSON
   update per frame re-encodes the data in Dart, parses and indexes it on the

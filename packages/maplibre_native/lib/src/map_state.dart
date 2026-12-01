@@ -166,7 +166,11 @@ class MapLibreMapStateNative extends MapLibreMapState {
       } finally {
         unawaited(_resolvingImages.remove(key));
       }
-      if (style == null || _disposed || await style.hasImage(id)) return;
+      // An image of a style that was replaced meanwhile is not reported: the
+      // replaced controller no longer has the images of the map.
+      bool current() => !_disposed && identical(style, this.style);
+      if (style == null || !current()) return;
+      if (await style.hasImage(id) || !current()) return;
     }
     effectiveWidget.onStyleImageMissing?.call(
       MapEventStyleImageMissing(id: id),

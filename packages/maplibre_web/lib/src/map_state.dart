@@ -94,6 +94,10 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
   /// [_styleReady] of their style and the image id.
   final _resolvingImages = <(Object, String), Future<void>>{};
 
+  /// The images that gl-js is about to report for a style that was replaced
+  /// while they resolved, with the number of reports to skip.
+  final _replacedMissingImages = <String, int>{};
+
   /// Runs [MapLibreMap.resolveStyleImage] for [id]. Tiles ask for images
   /// before the style controller exists, and after setStyle until the new
   /// style loads, so this waits for the controller of the loading style.
@@ -250,20 +254,48 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
           if (effectiveWidget.resolveStyleImage == null) return null;
           // gl-js asks once per tile batch, so the requests of one image share
           // a resolve, until it completes or the style changes.
-          final key = (_styleReady, id);
-          return (_resolvingImages[key] ??= _resolveStyleImage(id).whenComplete(
-            () {
-              // Not returned: whenComplete would wait for this very future.
-              _resolvingImages.remove(key);
-            },
-          )).toJS;
+          final ready = _styleReady;
+          final styleObject = _map.styleObject;
+          final key = (ready, id);
+          final resolving = _resolvingImages[key] ??= _resolveStyleImage(id)
+              .whenComplete(() {
+                // Not returned: whenComplete would wait for this very future.
+                _resolvingImages.remove(key);
+              });
+          return resolving.then((_) {
+            // gl-js reports the image right after this request, also when
+            // the style was replaced meanwhile, as a diffed setStyle keeps
+            // its style object. The image of a replaced style isn't reported.
+            // A style rebuilt from scratch is a new style object, and the
+            // report of the old one never reaches the map.
+            if (ready != _styleReady &&
+                _map.styleObject == styleObject &&
+                !_map.hasImage(id)) {
+              _replacedMissingImages.update(
+                id,
+                (count) => count + 1,
+                ifAbsent: () => 1,
+              );
+            }
+          }).toJS;
         }).toJS,
       );
       _map.on(
         interop.MapEventType.styleImageMissing,
         (interop.MapStyleImageMissingEvent event) {
+          final id = event.id;
+          switch (_replacedMissingImages[id]) {
+            case null:
+              break;
+            case 1:
+              _replacedMissingImages.remove(id);
+              return;
+            case final count:
+              _replacedMissingImages[id] = count - 1;
+              return;
+          }
           effectiveWidget.onStyleImageMissing?.call(
-            MapEventStyleImageMissing(id: event.id),
+            MapEventStyleImageMissing(id: id),
           );
         }.toJS,
       );

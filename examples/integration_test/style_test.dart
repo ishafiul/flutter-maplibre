@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
@@ -887,6 +888,80 @@ void runTests() {
       }
       expect(map.events.whereType<MapEventStyleImageMissing>(), isEmpty);
     });
+
+    // gl-js keeps its style object when it can apply the new style as a
+    // diff, and rebuilds the style for a change it can't diff, such as
+    // centerAltitude.
+    for (final rebuilt in [false, true]) {
+      testWidgets('reports no image of a style replaced while it resolves'
+          '${rebuilt ? ' and rebuilt' : ''}', (tester) async {
+        final requested = Completer<void>();
+        final release = Completer<void>();
+        final map = await pumpMap(
+          tester,
+          options: offlineOptions(),
+          resolveStyleImage: (style, id) async {
+            if (id != 'old') return;
+            if (!requested.isCompleted) requested.complete();
+            await release.future;
+          },
+        );
+        await map.style.sources.add(
+          GeoJsonSource.data(id: 'src', data: _pointData()),
+        );
+        await map.style.layers.add(
+          SymbolStyleLayer(
+            id: 'old',
+            sourceId: 'src',
+            iconImage: const .literal('old'),
+          ),
+        );
+        await map.pumpUntil(
+          () => requested.isCompleted,
+          reason: () => 'waiting for the resolver',
+        );
+        final since = map.styleLoads;
+        await map.setOptions(
+          MapOptions(
+            style: MapStyle.json(
+              jsonEncode({
+                'version': 8,
+                if (rebuilt) 'centerAltitude': 1,
+                'sources': {
+                  'src': {'type': 'geojson', 'data': _pointData().toJson()},
+                },
+                'layers': <Object?>[],
+              }),
+            ),
+            initCamera: const CameraUpdate.position(center: _point, zoom: 4),
+          ),
+        );
+        await map.waitForStyleLoad(since: since);
+        release.complete();
+        // Long enough for a report of the resolver to arrive.
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        await tester.pump();
+        bool reportsOld(MapEventStyleImageMissing event) => event.id == 'old';
+        expect(
+          map.events.whereType<MapEventStyleImageMissing>().where(reportsOld),
+          isEmpty,
+        );
+
+        // The new style still reports its own missing image.
+        final before = map.events.length;
+        await map.style.layers.add(
+          SymbolStyleLayer(
+            id: 'new',
+            sourceId: 'src',
+            iconImage: const .literal('old'),
+          ),
+        );
+        await map.waitForEvent<MapEventStyleImageMissing>(
+          since: before,
+          where: reportsOld,
+        );
+      });
+    }
 
     testWidgets('resolves an image once for all its tiles', (tester) async {
       final requested = <String>[];

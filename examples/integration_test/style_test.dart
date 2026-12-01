@@ -927,8 +927,11 @@ void runTests() {
               jsonEncode({
                 'version': 8,
                 if (rebuilt) 'centerAltitude': 1,
+                // Not the source of the replaced style: native keeps the
+                // tiles of a source that stays, and they ask again for the
+                // images of the replaced style, for the new one.
                 'sources': {
-                  'src': {'type': 'geojson', 'data': _pointData().toJson()},
+                  'other': {'type': 'geojson', 'data': _pointData().toJson()},
                 },
                 'layers': <Object?>[],
               }),
@@ -952,7 +955,7 @@ void runTests() {
         await map.style.layers.add(
           SymbolStyleLayer(
             id: 'new',
-            sourceId: 'src',
+            sourceId: 'other',
             iconImage: const .literal('old'),
           ),
         );

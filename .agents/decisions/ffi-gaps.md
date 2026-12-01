@@ -89,3 +89,7 @@
   `getStyleImage`, copying every pixel across FFI (and `StyleImageInfo`
   copies them again). That is a full read-back on every frame of an
   animated icon, and after every `resolveStyleImage`.
+- The missing-image event doesn't say which style asked. The tiles of a
+  source that a style change keeps (same id and data) ask again for the
+  images of the replaced style, as requests of the new one, so native
+  resolves and reports those for the new style.

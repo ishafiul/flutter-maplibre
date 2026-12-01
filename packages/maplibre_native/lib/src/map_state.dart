@@ -50,6 +50,21 @@ class MapLibreMapStateNative extends MapLibreMapState {
   /// later than they're sent, so camera changes from the gesture's last moves
   /// can arrive before its momentum starts. The move ends with the momentum.
   var _gestureFlinging = false;
+
+  /// Counts the flings and their ends, so that the end of a fling that
+  /// already ended, or that a later one replaced, does nothing.
+  var _flings = 0;
+
+  /// Ends a running fling as its own move, before a camera change that isn't
+  /// part of it. The fling's own end resets [_gestureFlinging] too, but a
+  /// flag that stayed set would keep every later move from ending.
+  void _endFling() {
+    if (!_gestureFlinging) return;
+    _gestureFlinging = false;
+    _flings++;
+    _onCameraIdle();
+  }
+
   var _cameraMoving = false;
 
   /// The running camera animation, to jump to its target when the map
@@ -282,6 +297,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
     final map = _map;
     if (map == null) return;
     _cancelAnimation();
+    _endFling();
     _nextChangeReason = CameraChangeReason.programmatic;
     map.discarding.updateCamera(
       mln.CameraUpdate(camera: camera.toCameraUpdate().toMln()),
@@ -525,6 +541,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
     mln.MapHandle map,
     mln.CameraUpdate update,
   ) async {
+    _endFling();
     _nextChangeReason = CameraChangeReason.programmatic;
     final animates =
         update.mode != mln.CameraUpdateMode.jump && !isRenderingPaused;
@@ -969,9 +986,9 @@ class _NativeGestureCamera implements GestureCameraSink {
     // gesture is active, which would otherwise keep the old move going.
     _state
       .._cancelAnimation()
+      .._endFling()
       .._onCameraIdle()
       .._gestureActive = true
-      .._gestureFlinging = false
       .._nextChangeReason = CameraChangeReason.gesture;
     _state._applyDelta(
       const mln.CameraDelta(gesturePhase: mln.GesturePhase.begin),
@@ -1012,9 +1029,14 @@ class _NativeGestureCamera implements GestureCameraSink {
         .._onCameraIdle();
       return;
     }
+    final map = _state._map;
+    if (map == null) return;
     final anchor = velocity.around?.toMln();
+    final fling = ++_state._flings;
     _state._gestureFlinging = true;
-    _state._applyDelta(
+    // Not discarded: a fling that the map rejects never runs its end handler,
+    // so it ends here.
+    final applied = map.applyCameraDelta(
       mln.CameraDelta(
         gesturePhase: mln.GesturePhase.end,
         momentum: mln.GestureMomentum(
@@ -1035,14 +1057,21 @@ class _NativeGestureCamera implements GestureCameraSink {
         animation: mln.AnimationOptions(
           endHandler: mln.CameraTransitionHandler(
             callback: (_) {
-              // A later gesture already took over this fling's move.
-              if (_state._gestureActive) return;
-              _state
-                .._gestureFlinging = false
-                .._onCameraIdle();
+              // A later gesture or camera change already ended this fling's
+              // move, and may have started its own.
+              if (_state._flings != fling) return;
+              _state._endFling();
             },
           ),
         ),
+      ),
+    );
+    unawaited(
+      applied.then<void>(
+        (_) {},
+        onError: (Object _) {
+          if (_state._flings == fling) _state._endFling();
+        },
       ),
     );
   }
@@ -1055,6 +1084,7 @@ class _NativeGestureCamera implements GestureCameraSink {
   }) {
     _state
       .._cancelAnimation()
+      .._endFling()
       .._nextChangeReason = CameraChangeReason.gesture;
     _state._applyDelta(
       mln.CameraDelta(

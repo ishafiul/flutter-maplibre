@@ -112,7 +112,13 @@
   default friction decay for pan, zoom and bearing), which the next
   gesture's begin stops. Native and web feel different on purpose: native
   uses the core's fling. The move ends from the end delta's transition end
-  handler, which also runs at once for a release too slow to fling.
+  handler, which also runs at once for a release too slow to fling. Until
+  then camera changes don't end the move, as the map applies the last
+  steps after the release. A fling that the map rejects, or a camera change
+  that isn't part of it (a gesture start, `zoomBy`, `moveCamera`,
+  `animateCamera`), ends the fling's move at once, so that a fling whose
+  handler never ran can't keep later moves from ending; an older fling's
+  handler then does nothing.
 - **On web, Flutter is the only hit-tester.** The gl-js map is created with
   `interactive: false` and its container has `pointer-events: none`, so the
   browser hands every pointer to Flutter, and widgets over the map no longer

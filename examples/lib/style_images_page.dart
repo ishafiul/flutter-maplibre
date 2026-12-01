@@ -109,11 +109,14 @@ class _StyleImagesPageState extends State<StyleImagesPage>
     final style = _style;
     if (style == null || _updating) return;
     _updating = true;
-    final frame = await _pulseImage(_pulse.value);
     try {
-      await style.updateImageFromUiImage(id: 'pulse', image: frame);
+      final frame = await _pulseImage(_pulse.value);
+      try {
+        await style.updateImageFromUiImage(id: 'pulse', image: frame);
+      } finally {
+        frame.dispose();
+      }
     } finally {
-      frame.dispose();
       _updating = false;
     }
   }

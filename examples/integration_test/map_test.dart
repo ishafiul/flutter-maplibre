@@ -129,6 +129,63 @@ void runTests() {
       expect(camera.zoom, closeTo(2, 1e-6));
     });
 
+    testWidgets('keeps the whole view within maxBounds', (tester) async {
+      final map = await pumpMap(tester, options: _boundedOptions);
+      await map.controller.moveCamera(
+        const CameraUpdate.position(center: Geographic(lon: 30, lat: 30)),
+      );
+      final camera = await map.waitForCamera(
+        (camera) => camera.center.lon > 1 && camera.center.lat > 1,
+      );
+      // Only the center would reach the corner of the bounds.
+      expect(camera.center.lon, lessThan(29));
+      expect(camera.center.lat, lessThan(29));
+      await map.waitForLatestFrame();
+      _expectViewWithin(map, _bounds);
+    });
+
+    testWidgets('zooms in so that maxBounds fill the view', (tester) async {
+      const bounds = GeoBox(west: -20, south: -20, east: 20, north: 20);
+      final map = await pumpMap(
+        tester,
+        options: MapOptions(
+          style: MapStyle.json(offlineStyle),
+          maxBounds: bounds,
+          initCamera: const CameraUpdate.position(zoom: 6),
+        ),
+      );
+      await map.controller.moveCamera(const CameraUpdate.position(zoom: 0));
+      final camera = await map.waitForCamera((camera) => camera.zoom < 6);
+      expect(camera.zoom, greaterThan(2));
+      await map.waitForLatestFrame();
+      _expectViewWithin(map, bounds);
+    });
+
+    testWidgets('keeps the view on the map with maxBounds at the poles', (
+      tester,
+    ) async {
+      const world = GeoBox(west: -180, south: -90, east: 180, north: 90);
+      final map = await pumpMap(
+        tester,
+        options: MapOptions(
+          style: MapStyle.json(offlineStyle),
+          maxBounds: world,
+          initCamera: const CameraUpdate.position(zoom: 4),
+        ),
+      );
+      await map.controller.moveCamera(
+        const CameraUpdate.position(center: Geographic(lon: 0, lat: 89)),
+      );
+      final camera = await map.waitForCamera((camera) => camera.center.lat > 1);
+      expect(camera.center.lat, lessThan(85));
+      await map.waitForLatestFrame();
+      // Mercator ends at about 85.05°.
+      _expectViewWithin(
+        map,
+        const GeoBox(west: -180, south: -85.06, east: 180, north: 85.06),
+      );
+    });
+
     testWidgets('loads a style set at runtime', (tester) async {
       final map = await pumpMap(tester);
       final since = map.styleLoads;
@@ -539,3 +596,35 @@ final String _styleWithCamera = jsonEncode({
     },
   ],
 });
+
+const _bounds = GeoBox(west: -30, south: -30, east: 30, north: 30);
+
+/// A map at zoom 6, where the view is much smaller than [_bounds].
+final _boundedOptions = MapOptions(
+  style: MapStyle.json(offlineStyle),
+  maxBounds: _bounds,
+  initCamera: const CameraUpdate.position(zoom: 6),
+);
+
+/// Expects that every corner of the view of [map] shows a location within
+/// [bounds].
+void _expectViewWithin(TestMap map, GeoBox bounds) {
+  final size = map.size;
+  final corners = map.controller.toLngLats([
+    Offset.zero,
+    Offset(size.width, 0),
+    Offset(0, size.height),
+    Offset(size.width, size.height),
+  ]);
+  const tolerance = 0.01;
+  for (final corner in corners) {
+    expect(
+      corner.lon,
+      inInclusiveRange(bounds.west - tolerance, bounds.east + tolerance),
+    );
+    expect(
+      corner.lat,
+      inInclusiveRange(bounds.south - tolerance, bounds.north + tolerance),
+    );
+  }
+}

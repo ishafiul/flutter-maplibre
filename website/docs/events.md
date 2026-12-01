@@ -55,7 +55,7 @@ same on every platform.
 | `onLoadingStarted`    | The map starts to load a style.                                                                   |
 | `onLoadingFinished`   | The map loaded its style and what the view needs.                                                 |
 | `onSourceChanged`     | A source of the style changed, such as when its TileJSON arrives.                                 |
-| `onRenderFrame`       | The map rendered a frame. Not on web, it holds the frame's statistics.                              |
+| `onRenderFrame`       | The map rendered a frame. Except on web, it holds the frame's statistics.                         |
 | `onRenderingChanged`  | The map stopped or resumed rendering, see [paused rendering](map.md#paused-rendering).            |
 | `onResize`            | The map changed its size.                                                                         |
 

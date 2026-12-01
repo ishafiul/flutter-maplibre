@@ -259,7 +259,7 @@ MapLibreMap(
 );
 ```
 
-Not on web, the icon shows a frame later. See the
+Except on web, the icon shows a frame later. See the
 [example app](https://github.com/maplibre/flutter-maplibre/blob/main/examples/lib/style_images_page.dart).
 
 ## Background

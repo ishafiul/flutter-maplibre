@@ -251,7 +251,7 @@ class MapLibreMap extends StatefulWidget {
   /// Called when the style, a source, glyphs or a sprite fail to load, or
   /// the map fails to render.
   ///
-  /// Not on web, errors are printed to the log while this is not set.
+  /// Except on web, errors are printed to the log while this is not set.
   final MapEventCallback<MapEventError>? onError;
 
   /// Called when a layer uses an image that the style doesn't have. Add it
@@ -263,7 +263,7 @@ class MapLibreMap extends StatefulWidget {
   /// returned [Future], and calls [onStyleImageMissing] only if the image is
   /// still missing. Errors it throws are reported to [FlutterError.onError].
   ///
-  /// Not on web, the frame that needs the image is drawn without it, and the
+  /// Except on web, the frame that needs the image is drawn without it, and the
   /// icon shows once the image is added.
   final StyleImageResolver? resolveStyleImage;
 
@@ -285,7 +285,7 @@ class MapLibreMap extends StatefulWidget {
   /// Not on web.
   final MapEventCallback<MapEventTile>? onTile;
 
-  /// Called whenever the map rendered a frame. Not on web, it holds the
+  /// Called whenever the map rendered a frame. Except on web, it holds the
   /// frame's statistics.
   final MapEventCallback<MapEventRenderFrame>? onRenderFrame;
 

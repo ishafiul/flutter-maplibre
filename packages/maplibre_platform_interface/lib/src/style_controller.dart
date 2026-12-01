@@ -90,7 +90,7 @@ abstract class StyleController implements Listenable {
   /// and applies to the changes made after it. A newly loaded style has its
   /// own.
   ///
-  /// Not on web, labels also fade over its duration as they are placed, as
+  /// Except on web, labels also fade over its duration as they are placed, as
   /// [setPlacementTransitions] describes.
   StyleTransition get transition;
 
@@ -478,9 +478,8 @@ final class StyleImageOptions {
   final ImageTextFit? textFitHeight;
 
   /// Whether the map keeps the image while no layer of the style uses it.
-  /// Off, the map may remove an image that was added after the map reported
-  /// it missing, see [MapLibreMap.onStyleImageMissing], once no layer uses
-  /// it.
+  /// Off, the map may remove an image that [MapLibreMap.resolveStyleImage]
+  /// added once no layer uses it.
   ///
   /// Not on web, where the map always keeps its images.
   final bool keepUnused;

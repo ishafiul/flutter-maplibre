@@ -83,7 +83,12 @@
 - **`resolveStyleImage` is awaited before `onStyleImageMissing`**, which
   then only reports images that are still missing. On web it is gl-js's
   `setMissingStyleImageResolver`; gl-js 6 made `styleimagemissing`
-  notify-only. It is on `MapLibreMap` only, not on `MapPlugin`.
+  notify-only. It is on `MapLibreMap` only, not on `MapPlugin`. Tiles ask
+  for images before the web style controller exists and, after a style
+  change, while it still belongs to the replaced style, so the web resolver
+  awaits the controller of the loading style. That controller comes from
+  `style.load`, for the first style too: `load` waits for the tiles of the
+  first viewport, which wait for the resolver, so it would never fire.
 - **Animations change paint, not data.** The animation page adds its path
   once and moves a `step` on `line-progress` in `LineStyleLayer.gradient`. A GeoJSON
   update per frame re-encodes the data in Dart, parses and indexes it on the

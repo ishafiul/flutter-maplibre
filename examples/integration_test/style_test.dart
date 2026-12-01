@@ -840,6 +840,49 @@ void runTests() {
       expect(tester.takeException(), isA<StateError>());
     });
 
+    testWidgets('resolves the images of the first style', (tester) async {
+      final requested = <String>[];
+      final map = await pumpMap(
+        tester,
+        options: MapOptions(
+          style: MapStyle.json(
+            jsonEncode({
+              'version': 8,
+              'sources': {
+                'src': {'type': 'geojson', 'data': _pointData().toJson()},
+              },
+              'layers': [
+                {
+                  'id': 'resolved',
+                  'type': 'symbol',
+                  'source': 'src',
+                  'layout': {'icon-image': 'resolved'},
+                },
+              ],
+            }),
+          ),
+          initCamera: const CameraUpdate.position(center: _point, zoom: 4),
+        ),
+        resolveStyleImage: (style, id) async {
+          requested.add(id);
+          final image = await _solidImage(const Color(0xFF00FF00));
+          try {
+            await style.addImageFromUiImage(id: id, image: image);
+          } finally {
+            image.dispose();
+          }
+        },
+      );
+      // A symbol without its icon is not placed, so the query finds it only
+      // once the resolver added the image.
+      await map.waitForFeatures(
+        map.center,
+        (features) => features.any((f) => f.layerId == 'resolved'),
+      );
+      expect(requested, contains('resolved'));
+      expect(map.events.whereType<MapEventStyleImageMissing>(), isEmpty);
+    });
+
     testWidgets('a batch applies its changes', (tester) async {
       final map = await pumpMap(tester, options: offlineOptions(zoom: 8));
       await map.style.sources.add(

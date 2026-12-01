@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:math';
-import 'dart:typed_data' show Uint8ClampedList;
+import 'dart:typed_data' show Uint8ClampedList, Uint8List;
 import 'dart:ui';
 import 'dart:ui' as ui;
 import 'dart:ui_web';
@@ -20,6 +20,7 @@ import 'package:maplibre_web/src/frame_sync.dart';
 import 'package:maplibre_web/src/interop/interop.dart' as interop;
 import 'package:maplibre_web/src/interop/json.dart';
 import 'package:maplibre_web/src/loader.dart';
+import 'package:maplibre_web/src/mercator_pan.dart';
 import 'package:web/web.dart' hide PointerEvent;
 
 part 'style_controller.dart';
@@ -176,6 +177,7 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
       _map.setMinPitch(options.minPitch);
       _map.setMaxPitch(options.maxPitch);
       _map.setMaxBounds(options.maxBounds?.toJs());
+      _applyDebugOverlays(options.debugOverlays, const .none());
       // Without an initial camera, the map takes the style's camera once it
       // loads.
       if (initialCamera case final initCamera?) {
@@ -411,6 +413,71 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
     );
   }
 
+  /// Draws a frame and reads the canvas it was drawn in, scaled when
+  /// another pixel ratio was asked for.
+  @override
+  Future<Uint8List?> takeSnapshot({double? pixelRatio}) async {
+    assert(
+      pixelRatio == null || (pixelRatio > 0 && pixelRatio.isFinite),
+      'pixelRatio must be finite and > 0',
+    );
+    // A capture from MapLibreMap.onRenderFrame reads the canvas of the frame
+    // being reported. Any other capture draws a frame, but gl-js reports
+    // camera, idle and load events from inside a frame, where a redraw
+    // starts a frame within the frame and throws, so it first waits for a
+    // microtask, which runs once gl-js has returned.
+    final inFrame = _reportingFrame;
+    if (!inFrame) await Future<void>.value();
+    if (!mounted || !_mapCreated) return null;
+    // context.size throws for a map that has yet to be laid out, which a
+    // map that is built off screen has not been.
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize || box.size.isEmpty) return null;
+    final size = box.size;
+    final ratio = pixelRatio ?? MediaQuery.devicePixelRatioOf(context);
+    // The same size as a capture of the map's layer on the other platforms.
+    final width = (size.width * ratio).ceil();
+    final height = (size.height * ratio).ceil();
+    // The browser clears the canvas of the map once it has shown the frame,
+    // so the map draws one here and the pixels are copied below, in the same
+    // task: an await before the copy would read a canvas that was cleared.
+    // Drawing a frame from onRenderFrame would report it and call back here.
+    if (!inFrame) _map.redraw();
+    final canvas = _map.getCanvas();
+    // The canvas has the resolution the browser draws the map in, so it is
+    // scaled for another pixel ratio.
+    if (width == canvas.width && height == canvas.height) return _png(canvas);
+    final scaled = (document.createElement('canvas') as HTMLCanvasElement)
+      ..width = width
+      ..height = height;
+    (scaled.getContext('2d')! as CanvasRenderingContext2D).drawImage(
+      canvas,
+      0,
+      0,
+      width,
+      height,
+    );
+    final png = await _png(scaled);
+    // Releases the pixels of the canvas now rather than at a collection.
+    scaled
+      ..width = 0
+      ..height = 0;
+    return png;
+  }
+
+  /// The pixels of [canvas], encoded as a PNG image. `toBlob` copies them
+  /// when it is called and encodes them off the main thread, where
+  /// `toDataURL` would encode on it and go through base64.
+  static Future<Uint8List?> _png(HTMLCanvasElement canvas) async {
+    final encoded = Completer<Blob?>();
+    void onEncoded(Blob? blob) => encoded.complete(blob);
+    canvas.toBlob(onEncoded.toJS, 'image/png');
+    final blob = await encoded.future;
+    if (blob == null) return null;
+    final buffer = await blob.arrayBuffer().toDart;
+    return buffer.toDart.asUint8List();
+  }
+
   @override
   Widget buildPlatformWidget(BuildContext context) => Listener(
     behavior: HitTestBehavior.opaque,
@@ -516,12 +583,30 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
     if (options.maxBounds != oldWidget.options.maxBounds) {
       _map.setMaxBounds(options.maxBounds?.toJs());
     }
+    _applyDebugOverlays(options.debugOverlays, oldWidget.options.debugOverlays);
     if (options.style != oldWidget.options.style) {
       _setStyle(options.style);
     } else if (options.globalState != oldWidget.options.globalState) {
       style?.applyGlobalState(options.globalState);
     }
     super.didUpdateWidget(oldWidget);
+  }
+
+  /// Sets the debug overlays that differ from [previous]. gl-js has no
+  /// rendering stats overlay.
+  void _applyDebugOverlays(
+    MapDebugOverlays overlays,
+    MapDebugOverlays previous,
+  ) {
+    if (overlays.tileBorders != previous.tileBorders) {
+      _map.showTileBoundaries = overlays.tileBorders;
+    }
+    if (overlays.collisionBoxes != previous.collisionBoxes) {
+      _map.showCollisionBoxes = overlays.collisionBoxes;
+    }
+    if (overlays.overdraw != previous.overdraw) {
+      _map.showOverdrawInspector = overlays.overdraw;
+    }
   }
 
   @override
@@ -853,6 +938,10 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
     return [for (final f in leaves.toDart) f.toSourceFeature()];
   }
 
+  /// gl-js logs no internal state.
+  @override
+  Future<void> dumpDebugLogs() async {}
+
   /// The GeoJSON source [sourceId], or null if the map is gone or has none.
   interop.SourceSpecification? _clusterSource(String sourceId) {
     if (!mounted) return null;
@@ -926,12 +1015,21 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
   /// is only registered while [MapLibreMap.onRenderFrame] is set.
   JSExportedDartFunction? _renderListener;
 
+  /// Whether the map is reporting a frame it just drew, during which
+  /// [takeSnapshot] reads the canvas of that frame.
+  var _reportingFrame = false;
+
   void _updateRenderListener() {
     final listens = effectiveWidget.onRenderFrame != null;
     if (listens == (_renderListener != null)) return;
     if (listens) {
       final listener = (interop.MapLibreEvent event) {
-        effectiveWidget.onRenderFrame?.call(const MapEventRenderFrame());
+        _reportingFrame = true;
+        try {
+          effectiveWidget.onRenderFrame?.call(const MapEventRenderFrame());
+        } finally {
+          _reportingFrame = false;
+        }
       }.toJS;
       _renderListener = listener;
       _map.on(interop.MapEventType.render, listener);
@@ -981,13 +1079,7 @@ class _WebGestureCamera implements GestureCameraSink {
     if (update.pans) {
       // Puts the location under the pointer where the pointer is now, which
       // keeps it under the pointer in every projection.
-      _map.easeTo(
-        interop.EaseToOptions(
-          center: _map.unproject(update.panFrom!.toJs()),
-          offset: (update.panTo! - _mapCenter).toJs(),
-          duration: 0,
-        ),
-      );
+      _putLocationAt(_map.unproject(update.panFrom!.toJs()), update.panTo!);
     }
     if (update.zoomBy == 0 && update.rotateBy == 0 && update.pitchBy == 0) {
       return;
@@ -1030,26 +1122,58 @@ class _WebGestureCamera implements GestureCameraSink {
     final before = _camera();
     _state._silentCamera = true;
     try {
-      _map
-        ..jumpTo(
-          interop.JumpToOptions(
-            zoom: before.zoom + zoomBy,
-            bearing: before.bearing + rotateBy,
-            pitch: before.pitch + pitchBy,
-          ),
-        )
-        ..easeTo(
-          interop.EaseToOptions(
-            center: location,
-            offset: (around - _mapCenter).toJs(),
-            duration: 0,
-          ),
-        );
+      _map.jumpTo(
+        interop.JumpToOptions(
+          zoom: before.zoom + zoomBy,
+          bearing: before.bearing + rotateBy,
+          pitch: before.pitch + pitchBy,
+        ),
+      );
+      _putLocationAt(location, around);
       return _camera();
     } finally {
       _map.jumpTo(before.options);
       _state._silentCamera = false;
     }
+  }
+
+  /// Moves the camera so that [location] is drawn at [point], with the
+  /// camera kept within its bounds.
+  ///
+  /// GL JS's `easeTo` with a `center` and an `offset` keeps that location,
+  /// not the camera center, within the bounds, so a location near the edge
+  /// of the view jumps by up to half a view near `maxBounds`. A map drawn in
+  /// Mercator works out the center first and constrains that. A map drawn
+  /// as a globe ignores `maxBounds` and keeps `easeTo`.
+  void _putLocationAt(interop.LngLat location, Offset point) {
+    if (!_drawsGlobe) {
+      final center = mercatorPanCenter(
+        center: _map.getCenter().toGeographic(),
+        from: location.toGeographic(),
+        to: _map.unproject(point.toJs()).toGeographic(),
+      );
+      _map.jumpTo(interop.JumpToOptions(center: center.toJs()));
+      return;
+    }
+    _map.easeTo(
+      interop.EaseToOptions(
+        center: location,
+        offset: (point - _mapCenter).toJs(),
+        duration: 0,
+      ),
+    );
+  }
+
+  /// Whether GL JS draws the map as a globe now. A globe style that is
+  /// zoomed in is drawn in Mercator. GL JS has no public getter for this:
+  /// `style.projection.transitionState` is internal, and is above 0 only
+  /// while the map is drawn as a globe.
+  bool get _drawsGlobe {
+    final projection = _map.styleObject?.getProperty<JSObject?>(
+      'projection'.toJS,
+    );
+    final state = projection?.getProperty<JSNumber?>('transitionState'.toJS);
+    return state != null && state.toDartDouble > 0;
   }
 
   _WebCamera _camera() => (

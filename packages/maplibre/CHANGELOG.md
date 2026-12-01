@@ -13,6 +13,19 @@
 - Style images: `StyleController.hasImage`, `getImage`, `updateImage` and
   `updateImageFromUiImage`, `StyleImageOptions.keepUnused` (not on web), and
   `MapLibreMap.resolveStyleImage` to add missing images on demand.
+- Debugging: `MapOptions.debugOverlays` draws tile borders, collision boxes,
+  overdraw and rendering stats, `MapLibreLog.onMessage` receives the map log
+  (not on web) and `MapController.dumpDebugLogs` logs the map state.
+- `MapController.takeSnapshot()` captures the map as a PNG image, without
+  the widgets drawn over it.
+
+### Bug Fixes
+
+- Fix `MapOptions.maxBounds`: the whole view now stays inside the bounds on
+  every platform, as it already did on web, and a drag that starts near the
+  bounds no longer makes the map jump on web.
+- Removing a map while its style loads no longer throws a debug assertion
+  about a disposed `ValueNotifier`.
 
 ## 0.4.0
 

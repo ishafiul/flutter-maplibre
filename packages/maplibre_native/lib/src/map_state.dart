@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/widgets.dart';
 import 'package:maplibre_native/src/extensions.dart';
 import 'package:maplibre_native/src/map_renderer.dart';
@@ -27,6 +30,10 @@ class MapLibreMapStateNative extends MapLibreMapState {
   /// Whether the camera constraints of [MapOptions] wait for the first
   /// style, see [_setUp].
   var _constraintsAfterStyle = false;
+
+  /// The core constrains the whole view to the bounds instead of only the
+  /// camera center, see [_applyOptions].
+  var _constrainScreen = false;
 
   /// A projection of the latest published camera. Closed whenever the camera
   /// or extent changes, because a projection never sees later map changes.
@@ -82,6 +89,8 @@ class MapLibreMapStateNative extends MapLibreMapState {
   @override
   late final GestureCameraSink gestureCamera = _NativeGestureCamera(this);
 
+  final GlobalKey _snapshotBoundary = GlobalKey();
+
   @override
   Widget buildPlatformWidget(BuildContext context) {
     final pixelRatio = MediaQuery.devicePixelRatioOf(context);
@@ -108,10 +117,45 @@ class MapLibreMapStateNative extends MapLibreMapState {
         return Listener(
           behavior: HitTestBehavior.opaque,
           onPointerDown: (_) => _map?.discarding.cancelCameraTransitions(),
-          child: Texture(textureId: renderer.textureId),
+          // The boundary gives takeSnapshot a layer it can draw, holding
+          // the map alone and none of the widgets over it.
+          child: _SnapshotBoundary(
+            key: _snapshotBoundary,
+            child: Texture(textureId: renderer.textureId),
+          ),
         );
       },
     );
+  }
+
+  @override
+  Future<Uint8List?> takeSnapshot({double? pixelRatio}) async {
+    assert(
+      pixelRatio == null || (pixelRatio > 0 && pixelRatio.isFinite),
+      'pixelRatio must be finite and > 0',
+    );
+    if (!mounted) return null;
+    final boundary = _snapshotBoundary.currentContext?.findRenderObject();
+    // Waiting for the map to paint would deadlock a caller that drives the
+    // frames itself, such as a widget test, so a map that has yet to paint
+    // gives null instead.
+    if (boundary is! _RenderSnapshotBoundary ||
+        !boundary.hasPainted ||
+        // A boundary that was dirtied since it painted still holds the
+        // layer of the frame before, which toImage asserts against.
+        boundary.debugNeedsPaint ||
+        boundary.size.isEmpty) {
+      return null;
+    }
+    final image = await boundary.toImage(
+      pixelRatio: pixelRatio ?? MediaQuery.devicePixelRatioOf(context),
+    );
+    try {
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      return data == null ? null : Uint8List.sublistView(data);
+    } finally {
+      image.dispose();
+    }
   }
 
   Future<void> _create(mln.LogicalExtent extent, double pixelRatio) async {
@@ -228,6 +272,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
     // style once it loads, but only while no camera change happened. Setting
     // camera constraints is one, so they follow the first style.
     _constraintsAfterStyle = initCamera == null;
+    _applyDebugOverlays(map, options.debugOverlays, const .none());
     await Future.wait([
       if (initCamera != null) ...[
         _applyOptions(),
@@ -250,19 +295,44 @@ class MapLibreMapStateNative extends MapLibreMapState {
     final map = _map;
     if (map == null || _constraintsAfterStyle) return;
     final options = this.options;
+    final maxBounds = options.maxBounds;
+    // Keeps the whole viewport inside maxBounds, as on web, instead of only
+    // the camera center. A map without bounds keeps the core's default
+    // `heightOnly` and gets no command for it.
+    final constrainScreen = maxBounds != null;
+    if (constrainScreen != _constrainScreen) {
+      _constrainScreen = constrainScreen;
+      map.discarding.setViewportOptions(
+        mln.MapViewportOptions(
+          constrainMode: constrainScreen
+              ? mln.ConstrainMode.screen
+              : mln.ConstrainMode.heightOnly,
+        ),
+      );
+    }
     await map.setBounds(
       mln.BoundOptions(
-        bounds: switch (options.maxBounds) {
-          final bounds? => bounds.toMln(),
-          null => null,
-        },
-        unbounded: options.maxBounds == null,
+        bounds: maxBounds?.toMln(),
+        unbounded: maxBounds == null,
         minZoom: options.minZoom,
         maxZoom: options.maxZoom,
         minPitch: options.minPitch,
         maxPitch: options.maxPitch,
       ),
     );
+  }
+
+  /// Submits the debug overlays that differ from [previous].
+  void _applyDebugOverlays(
+    mln.MapHandle map,
+    MapDebugOverlays overlays,
+    MapDebugOverlays previous,
+  ) {
+    final flags = overlays.toMln();
+    if (flags != previous.toMln()) map.discarding.setDebugFlags(flags);
+    if (overlays.renderingStats != previous.renderingStats) {
+      map.discarding.setRenderingStatsViewEnabled(overlays.renderingStats);
+    }
   }
 
   @override
@@ -281,6 +351,13 @@ class MapLibreMapStateNative extends MapLibreMapState {
   void didUpdateWidget(covariant MapLibreMap oldWidget) {
     final options = widget.options;
     if (oldWidget.options != options) unawaited(_applyOptions());
+    if (_map case final map?) {
+      _applyDebugOverlays(
+        map,
+        options.debugOverlays,
+        oldWidget.options.debugOverlays,
+      );
+    }
     if (oldWidget.options.style != options.style) {
       unawaited(_setStyle(options.style));
     } else if (oldWidget.options.globalState != options.globalState) {
@@ -589,6 +666,8 @@ class MapLibreMapStateNative extends MapLibreMapState {
     if (_constraintsAfterStyle) {
       _constraintsAfterStyle = false;
       await _applyOptions();
+      // dispose() released the styles; a new one would never be released.
+      if (_disposed) return;
     }
     // The layers of MapLibreMap.layers go with the old style.
     detachAnnotations();
@@ -603,10 +682,11 @@ class MapLibreMapStateNative extends MapLibreMapState {
     styleController.applyGlobalState(options.globalState, previous: previous);
     // The style is only handed out once its layers and sources are known.
     await styleController.load();
+    // dispose() releases only the newest loading style, and this method the
+    // older ones.
+    if (_disposed && _loadingStyle == styleController) return;
     // A style set while this one loaded leaves it empty and detached.
-    if (_disposed ||
-        _loadingStyle != styleController ||
-        styleController.replaced) {
+    if (_loadingStyle != styleController || styleController.replaced) {
       styleController.dispose();
       return;
     }
@@ -684,6 +764,13 @@ class MapLibreMapStateNative extends MapLibreMapState {
   }) async => _clusterFeatures(
     await _session?.getClusterLeaves(sourceId, clusterId, limit, offset),
   );
+
+  @override
+  Future<void> dumpDebugLogs() async {
+    final map = _map;
+    if (_disposed || map == null) return;
+    await Future.wait([map.dumpDebugLogs(), ?_session?.dumpDebugLogs()]);
+  }
 
   /// The render session that answers cluster queries, or null once the map
   /// is disposed.
@@ -1119,4 +1206,25 @@ class _CameraAnimationRun {
     if (_result.isCompleted) return;
     _result.complete(cancelled ? CameraAnimationResult.cancelled : result);
   }
+}
+
+/// A [RepaintBoundary] that tells whether it has painted, which
+/// [MapLibreMapStateNative.takeSnapshot] needs in every build mode:
+/// `debugNeedsPaint` answers that in debug builds alone.
+///
+/// It is what [RenderRepaintBoundary.toImage] draws. A [Texture] is a
+/// repaint boundary already, but its render object is a [RenderBox] with no
+/// `toImage`, so a capture needs a boundary that offers one.
+class _SnapshotBoundary extends SingleChildRenderObjectWidget {
+  const _SnapshotBoundary({super.key, super.child});
+
+  @override
+  _RenderSnapshotBoundary createRenderObject(BuildContext context) =>
+      _RenderSnapshotBoundary();
+}
+
+class _RenderSnapshotBoundary extends RenderRepaintBoundary {
+  /// Whether the boundary painted and so holds the layer that
+  /// [RenderRepaintBoundary.toImage] draws.
+  bool get hasPainted => layer != null;
 }

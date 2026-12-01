@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -126,6 +127,63 @@ void runTests() {
       await map.controller.moveCamera(const CameraUpdate.position(zoom: 0));
       camera = await map.waitForCamera((camera) => camera.zoom < 6);
       expect(camera.zoom, closeTo(2, 1e-6));
+    });
+
+    testWidgets('keeps the whole view within maxBounds', (tester) async {
+      final map = await pumpMap(tester, options: _boundedOptions);
+      await map.controller.moveCamera(
+        const CameraUpdate.position(center: Geographic(lon: 30, lat: 30)),
+      );
+      final camera = await map.waitForCamera(
+        (camera) => camera.center.lon > 1 && camera.center.lat > 1,
+      );
+      // Only the center would reach the corner of the bounds.
+      expect(camera.center.lon, lessThan(29));
+      expect(camera.center.lat, lessThan(29));
+      await map.waitForLatestFrame();
+      _expectViewWithin(map, _bounds);
+    });
+
+    testWidgets('zooms in so that maxBounds fill the view', (tester) async {
+      const bounds = GeoBox(west: -20, south: -20, east: 20, north: 20);
+      final map = await pumpMap(
+        tester,
+        options: MapOptions(
+          style: MapStyle.json(offlineStyle),
+          maxBounds: bounds,
+          initCamera: const CameraUpdate.position(zoom: 6),
+        ),
+      );
+      await map.controller.moveCamera(const CameraUpdate.position(zoom: 0));
+      final camera = await map.waitForCamera((camera) => camera.zoom < 6);
+      expect(camera.zoom, greaterThan(2));
+      await map.waitForLatestFrame();
+      _expectViewWithin(map, bounds);
+    });
+
+    testWidgets('keeps the view on the map with maxBounds at the poles', (
+      tester,
+    ) async {
+      const world = GeoBox(west: -180, south: -90, east: 180, north: 90);
+      final map = await pumpMap(
+        tester,
+        options: MapOptions(
+          style: MapStyle.json(offlineStyle),
+          maxBounds: world,
+          initCamera: const CameraUpdate.position(zoom: 4),
+        ),
+      );
+      await map.controller.moveCamera(
+        const CameraUpdate.position(center: Geographic(lon: 0, lat: 89)),
+      );
+      final camera = await map.waitForCamera((camera) => camera.center.lat > 1);
+      expect(camera.center.lat, lessThan(85));
+      await map.waitForLatestFrame();
+      // Mercator ends at about 85.05°.
+      _expectViewWithin(
+        map,
+        const GeoBox(west: -180, south: -85.06, east: 180, north: 85.06),
+      );
     });
 
     testWidgets('loads a style set at runtime', (tester) async {
@@ -274,6 +332,35 @@ void runTests() {
       ]);
     });
 
+    testWidgets('can be removed while its style loads', (tester) async {
+      // Removes the map a little later each round, until a round's style
+      // loads before the removal, so that some removal falls while the map
+      // reads the style it just loaded. Best effort: whether a round hits
+      // that window depends on timing, and a failure may surface after this
+      // test's last pump.
+      final deadline = DateTime.now().add(defaultTimeout);
+      var delay = Duration.zero;
+      var styleLoaded = false;
+      while (!styleLoaded) {
+        if (DateTime.now().isAfter(deadline)) {
+          fail('Timed out: the style never loaded before the map was removed');
+        }
+        await tester.pumpWidget(
+          MapApp(
+            options: offlineOptions(),
+            onStyleLoaded: (_) => styleLoaded = true,
+          ),
+        );
+        final removeAt = DateTime.now().add(delay);
+        while (!styleLoaded && DateTime.now().isBefore(removeAt)) {
+          await tester.pump(const Duration(milliseconds: 1));
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 100));
+        delay += const Duration(milliseconds: 5);
+      }
+    });
+
     testWidgets('shows two maps with independent cameras', (tester) async {
       final controllers = [
         Completer<MapController>(),
@@ -310,6 +397,186 @@ void runTests() {
       expect(left.getCamera().zoom, closeTo(6, 1e-6));
       expect(right.getCamera().zoom, closeTo(4, 1e-6));
     });
+
+    testWidgets('captures the map from a frame callback', (tester) async {
+      MapController? controller;
+      Future<Uint8List?>? captured;
+      final map = await pumpMap(
+        tester,
+        // A capture draws a frame on web, where a frame is reported here,
+        // so a capture must not draw a frame of its own from this callback.
+        onRenderFrame: (_) {
+          if (controller == null || captured != null) return;
+          captured = controller.takeSnapshot(pixelRatio: 1);
+        },
+      );
+      controller = map.controller;
+      // A frame of the map, which the native platforms only render once
+      // something changed.
+      await controller.moveCamera(const CameraUpdate.position(zoom: 3));
+      await map.pumpUntil(
+        () => captured != null,
+        reason: () => 'the map never reported a frame',
+      );
+      expect(
+        await map.pumpFuture(captured!, reason: 'capturing from a frame'),
+        isNotNull,
+      );
+    });
+
+    testWidgets('captures the map from the camera events of an animation', (
+      tester,
+    ) async {
+      MapController? controller;
+      final captures = <Future<Uint8List?>>[];
+      var moved = false;
+      var ended = false;
+      final map = await pumpMap(
+        tester,
+        // On web, gl-js reports the camera events of an animation from inside
+        // the frames it draws, where a capture must not draw a frame.
+        onEvent: (event) {
+          if (controller == null) return;
+          if (event is MapEventCameraMove && !moved) {
+            moved = true;
+            captures.add(controller.takeSnapshot(pixelRatio: 1));
+          } else if (event is MapEventCameraMoveEnd && moved && !ended) {
+            ended = true;
+            captures.add(controller.takeSnapshot(pixelRatio: 1));
+          }
+        },
+      );
+      await map.waitForLatestFrame();
+      controller = map.controller;
+      final result = await map.pumpFuture(
+        // Eases, which gl-js draws in frames of its own.
+        map.controller.animateCamera(const CameraUpdate.position(zoom: 6)),
+        reason: 'animateCamera',
+      );
+      // A capture during the animation must not stop it.
+      expect(result, CameraAnimationResult.completed);
+      expect(map.controller.getCamera().zoom, closeTo(6, 1e-4));
+      expect(captures, hasLength(2));
+      for (final capture in captures) {
+        expect(
+          await map.pumpFuture(capture, reason: 'capturing from an event'),
+          isNotNull,
+        );
+      }
+    });
+
+    testWidgets('captures the map it shows', (tester) async {
+      String background(String color) => jsonEncode({
+        'version': 8,
+        'sources': <String, Object>{},
+        'layers': [
+          {
+            'id': 'background',
+            'type': 'background',
+            'paint': {'background-color': color},
+          },
+        ],
+      });
+      final map = await pumpMap(
+        tester,
+        options: MapOptions(style: MapStyle.json(background('#00ff00'))),
+        // Covers the middle of the map, and must not reach the capture.
+        children: const [
+          Center(
+            child: ColoredBox(
+              color: Color(0xffff0000),
+              child: SizedBox.square(dimension: 64),
+            ),
+          ),
+        ],
+      );
+      await map.waitForLatestFrame();
+
+      Future<ui.Image> capture({double? pixelRatio}) async {
+        final png = await map.pumpFuture(
+          map.controller.takeSnapshot(pixelRatio: pixelRatio),
+          reason: 'capturing the map',
+        );
+        expect(png, isNotNull);
+        return decodeImageFromList(png!);
+      }
+
+      // The RGBA color at the center of a capture.
+      Future<List<int>> centerOf(ui.Image image) async {
+        final pixels = await image.toByteData();
+        final middle =
+            ((image.height ~/ 2) * image.width + image.width ~/ 2) * 4;
+        return Uint8List.sublistView(pixels!, middle, middle + 4).toList();
+      }
+
+      // Browsers convert the colors of a canvas they read, so the channels
+      // of a capture are not compared exactly.
+      bool shows(List<int> center, List<int> rgb) =>
+          center[3] == 0xff &&
+          Iterable.generate(
+            3,
+            (i) => (center[i] - rgb[i]).abs() <= 2,
+          ).every((ok) => ok);
+
+      // Outside web, a capture holds the frame the map last showed, which a
+      // frame it just rendered only reaches a few frames later, so the map
+      // is captured until a capture shows the background of its style.
+      Future<ui.Image> captureUntil(List<int> rgb) async {
+        final deadline = DateTime.now().add(defaultTimeout);
+        ui.Image? image;
+        while (true) {
+          image?.dispose();
+          image = await capture(pixelRatio: 1);
+          final center = await centerOf(image);
+          if (shows(center, rgb)) return image;
+          if (DateTime.now().isAfter(deadline)) {
+            final shown = kIsWeb
+                ? 'the map on screen cannot be read on web'
+                : 'the map on screen showed ${await map.pixelAtCenter()}';
+            image.dispose();
+            fail(
+              'The capture never showed $rgb at the center of the map, '
+              'last: $center, while $shown',
+            );
+          }
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+      }
+
+      // The background of the style, under the widget over the map, which
+      // the capture leaves out.
+      final image = await captureUntil([0, 0xff, 0]);
+      addTearDown(image.dispose);
+      // A capture rounds the size up to the next whole pixel.
+      expect(image.width, map.size.width.ceil());
+      expect(image.height, map.size.height.ceil());
+
+      // A capture scales with the pixel ratio asked for, whatever ratio the
+      // map renders in.
+      final larger = await capture(pixelRatio: 2);
+      addTearDown(larger.dispose);
+      expect(larger.width, (map.size.width * 2).ceil());
+      expect(larger.height, (map.size.height * 2).ceil());
+      final scaled = await centerOf(larger);
+      expect(
+        shows(scaled, [0, 0xff, 0]),
+        isTrue,
+        reason: 'the capture at twice the resolution showed $scaled',
+      );
+
+      // Without a ratio, a capture has the resolution of the screen.
+      final screen = await capture();
+      addTearDown(screen.dispose);
+      final ratio = tester.view.devicePixelRatio;
+      expect(screen.width, (map.size.width * ratio).ceil());
+      expect(screen.height, (map.size.height * ratio).ceil());
+
+      // A capture shows the map as it is, not a frame it showed before.
+      await map.setOptions(
+        MapOptions(style: MapStyle.json(background('#0000ff'))),
+      );
+      (await captureUntil([0, 0, 0xff])).dispose();
+    });
   });
 }
 
@@ -329,3 +596,35 @@ final String _styleWithCamera = jsonEncode({
     },
   ],
 });
+
+const _bounds = GeoBox(west: -30, south: -30, east: 30, north: 30);
+
+/// A map at zoom 6, where the view is much smaller than [_bounds].
+final _boundedOptions = MapOptions(
+  style: MapStyle.json(offlineStyle),
+  maxBounds: _bounds,
+  initCamera: const CameraUpdate.position(zoom: 6),
+);
+
+/// Expects that every corner of the view of [map] shows a location within
+/// [bounds].
+void _expectViewWithin(TestMap map, GeoBox bounds) {
+  final size = map.size;
+  final corners = map.controller.toLngLats([
+    Offset.zero,
+    Offset(size.width, 0),
+    Offset(0, size.height),
+    Offset(size.width, size.height),
+  ]);
+  const tolerance = 0.01;
+  for (final corner in corners) {
+    expect(
+      corner.lon,
+      inInclusiveRange(bounds.west - tolerance, bounds.east + tolerance),
+    );
+    expect(
+      corner.lat,
+      inInclusiveRange(bounds.south - tolerance, bounds.north + tolerance),
+    );
+  }
+}

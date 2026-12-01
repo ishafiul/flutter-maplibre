@@ -84,11 +84,13 @@
   then only reports images that are still missing. On web it is gl-js's
   `setMissingStyleImageResolver`; gl-js 6 made `styleimagemissing`
   notify-only. It is on `MapLibreMap` only, not on `MapPlugin`. Tiles ask
-  for images before the web style controller exists and, after a style
-  change, while it still belongs to the replaced style, so the web resolver
-  awaits the controller of the loading style. That controller comes from
-  `style.load`, for the first style too: `load` waits for the tiles of the
-  first viewport, which wait for the resolver, so it would never fire.
+  for images before the style controller exists and, after a style change,
+  while it still belongs to the replaced style (native also hands out no
+  controller while it reads the new style), so the resolver awaits the
+  controller of the loading style on every platform. On web that
+  controller comes from `style.load`, for the first style too: `load`
+  waits for the tiles of the first viewport, which wait for the resolver,
+  so it would never fire.
   gl-js asks once per tile batch, and the runtime may repeat the event, so
   each platform runs one resolve per style and image id at a time; the
   other requests share it (web) or are dropped (native, where the first

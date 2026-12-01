@@ -840,29 +840,30 @@ void runTests() {
       expect(tester.takeException(), isA<StateError>());
     });
 
-    testWidgets('resolves the images of the first style', (tester) async {
+    testWidgets('resolves the images of a style as it loads', (tester) async {
+      MapOptions options(String image) => MapOptions(
+        style: MapStyle.json(
+          jsonEncode({
+            'version': 8,
+            'sources': {
+              'src': {'type': 'geojson', 'data': _pointData().toJson()},
+            },
+            'layers': [
+              {
+                'id': image,
+                'type': 'symbol',
+                'source': 'src',
+                'layout': {'icon-image': image},
+              },
+            ],
+          }),
+        ),
+        initCamera: const CameraUpdate.position(center: _point, zoom: 4),
+      );
       final requested = <String>[];
       final map = await pumpMap(
         tester,
-        options: MapOptions(
-          style: MapStyle.json(
-            jsonEncode({
-              'version': 8,
-              'sources': {
-                'src': {'type': 'geojson', 'data': _pointData().toJson()},
-              },
-              'layers': [
-                {
-                  'id': 'resolved',
-                  'type': 'symbol',
-                  'source': 'src',
-                  'layout': {'icon-image': 'resolved'},
-                },
-              ],
-            }),
-          ),
-          initCamera: const CameraUpdate.position(center: _point, zoom: 4),
-        ),
+        options: options('first'),
         resolveStyleImage: (style, id) async {
           requested.add(id);
           final image = await _solidImage(const Color(0xFF00FF00));
@@ -874,12 +875,16 @@ void runTests() {
         },
       );
       // A symbol without its icon is not placed, so the query finds it only
-      // once the resolver added the image.
-      await map.waitForFeatures(
-        map.center,
-        (features) => features.any((f) => f.layerId == 'resolved'),
-      );
-      expect(requested, contains('resolved'));
+      // once the resolver added the image. The first style asks before its
+      // style controller exists, the second while the first is replaced.
+      for (final image in ['first', 'second']) {
+        if (image == 'second') await map.setOptions(options(image));
+        await map.waitForFeatures(
+          map.center,
+          (features) => features.any((f) => f.layerId == image),
+        );
+        expect(requested, contains(image));
+      }
       expect(map.events.whereType<MapEventStyleImageMissing>(), isEmpty);
     });
 

@@ -137,44 +137,62 @@ class MapLibreMapStateNative extends MapLibreMapState {
     }
   }
 
-  /// The [MapLibreMap.resolveStyleImage] calls in progress, by style and
-  /// image id.
-  final _resolvingImages = <(StyleControllerNative, String), Future<void>>{};
+  /// Completes with [style] once it is set, and is replaced while another
+  /// style loads, see [_styleLoading].
+  var _styleReady = Completer<StyleControllerNative>();
+
+  /// Makes [_onStyleImageMissing] wait for the style that loads: until then
+  /// [style] is the replaced style, or null.
+  void _styleLoading() {
+    if (_styleReady.isCompleted) _styleReady = Completer();
+  }
+
+  /// The [MapLibreMap.resolveStyleImage] calls in progress, by the
+  /// [_styleReady] of their style and the image id.
+  final _resolvingImages = <(Object, String), Future<StyleControllerNative?>>{};
 
   /// Runs [MapLibreMap.resolveStyleImage], then calls
   /// [MapLibreMap.onStyleImageMissing] if the style still lacks the image.
   Future<void> _onStyleImageMissing(String id) async {
-    final resolve = effectiveWidget.resolveStyleImage;
-    final style = this.style;
-    if (resolve != null && style != null) {
+    if (effectiveWidget.resolveStyleImage != null) {
       // The runtime may ask again while the image resolves. The first event
       // resolves it and reports it if it is still missing.
-      final key = (style, id);
+      final key = (_styleReady, id);
       if (_resolvingImages.containsKey(key)) return;
-      final resolving = _resolvingImages[key] =
-          Future.sync(() => resolve(style, id))
-              .catchError((Object error, StackTrace stack) {
-                FlutterError.reportError(
-                  FlutterErrorDetails(
-                    exception: error,
-                    stack: stack,
-                    library: 'maplibre_native',
-                    context: ErrorDescription(
-                      'while resolving the style image "$id"',
-                    ),
-                  ),
-                );
-              });
+      final resolving = _resolvingImages[key] = _resolveStyleImage(id);
+      final StyleControllerNative? style;
       try {
-        await resolving;
+        style = await resolving;
       } finally {
         unawaited(_resolvingImages.remove(key));
       }
-      if (_disposed || await style.hasImage(id)) return;
+      if (style == null || _disposed || await style.hasImage(id)) return;
     }
     effectiveWidget.onStyleImageMissing?.call(
       MapEventStyleImageMissing(id: id),
     );
+  }
+
+  /// Waits for the style that loads and runs [MapLibreMap.resolveStyleImage]
+  /// on it. Returns the style, or null once the map is disposed.
+  Future<StyleControllerNative?> _resolveStyleImage(String id) async {
+    final style = await _styleReady.future;
+    if (_disposed) return null;
+    final resolve = effectiveWidget.resolveStyleImage;
+    if (resolve == null) return style;
+    try {
+      await resolve(style, id);
+    } on Object catch (error, stack) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'maplibre_native',
+          context: ErrorDescription('while resolving the style image "$id"'),
+        ),
+      );
+    }
+    return style;
   }
 
   /// Submits the options, initial camera, and style of a new [map].
@@ -546,6 +564,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
   Future<void> _onStyleLoaded() async {
     final map = _map;
     if (map == null) return;
+    _styleLoading();
     if (_constraintsAfterStyle) {
       _constraintsAfterStyle = false;
       await _applyOptions();
@@ -572,6 +591,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
     }
     _loadingStyle = null;
     style = styleController;
+    if (!_styleReady.isCompleted) _styleReady.complete(styleController);
     effectiveWidget.onStyleLoaded?.call(styleController);
     attachAnnotations(styleController);
     // Refresh the widgets in MapLibreMap.children.
@@ -852,6 +872,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
     bool stale() => _map != map || request != _styleRequest;
     this.style?.markReplaced();
     _loadingStyle?.markReplaced();
+    _styleLoading();
     detachAnnotations();
     final Future<mln.CommandCompletion> load;
     switch (style) {
